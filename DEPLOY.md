@@ -1,74 +1,121 @@
-# Deploy: Railway pe 24x7
+# Deploy: Oracle Cloud VM pe 24x7
 
 ## Setup kaisa hoga
 
 ```
-Railway (24x7)
-  └─ server.ts  →  bot loop + API + dashboard, sab ek hi URL pe
-                   https://<aapka-app>.up.railway.app
+Oracle VM (Ubuntu, 24x7)
+  ├─ systemd  →  server.ts (bot loop + API + dashboard) on 127.0.0.1:3000
+  └─ Caddy    →  https://<aapka-naam>.duckdns.org  →  127.0.0.1:3000
 ```
 
-- Bot Railway pe hamesha chalta rahega.
-- Dashboard dekhne ke liye bas Railway ka URL kholo, phone se bhi chalega. Browser password maangega (`DESK_PASSWORD`).
-- Vercel/Netlify ki zaroorat nahi hai, kyunki backend khud dashboard serve karta hai. (Neeche FAQ dekho.)
+- Bot VM pe hamesha chalta rahega. Crash ya reboot hone par systemd khud restart karega.
+- Dashboard dekhne ke liye apna HTTPS URL kholo, phone se bhi chalega. Browser password maangega (`DESK_PASSWORD`).
+- Port 3000 bahar kabhi nahi khulta. Bahar se sirf Caddy (80/443) dikhta hai, jo HTTPS deta hai, taaki password plain text mein na jaaye.
 
 ## Kharcha
 
-| Kya | Plan | Kitna |
-|---|---|---|
-| PAPER mode | Railway Hobby | ~$5/month |
-| LIVE orders (static IP chahiye) | Railway Pro | ~$20/month |
+| Kya | Kitna |
+|---|---|
+| VM (Always Free: Ampere A1 ARM) | $0 |
+| Public IP (static, LIVE ke liye zaroori) | $0 |
+| Domain (DuckDNS subdomain) | $0 |
 
-Angel One sirf registered **static IP** se aaye orders leta hai. Railway pe static IP sirf **Pro** plan mein milta hai. Login, LTP aur candles kisi bhi IP se chalte hain, isliye PAPER mode Hobby pe theek chalega.
+Angel One sirf registered **static IP** se aaye orders leta hai. Oracle VM ka public IP fixed rehta hai, isliye PAPER aur LIVE dono yahin chalenge.
 
 ---
 
 ## Steps
 
-### 1. Code GitHub pe daalo
+### 1. VM banao
 
-Private repo banao aur code push karo. `.env` aur `data/` ko push **mat** karna.
+1. https://cloud.oracle.com pe account banao. **Home region** Mumbai ya Hyderabad chuno. Always Free resources sirf home region mein milte hain, aur ye baad mein badla nahi ja sakta.
+2. **Compute → Instances → Create instance**:
+   - Image: **Ubuntu 24.04**
+   - Shape: **VM.Standard.A1.Flex**, 1 OCPU / 6 GB RAM kaafi hai. (`E2.1.Micro` mein sirf 1 GB RAM hai, `npm run build` ke time memory khatam ho sakti hai.)
+   - SSH key add karo.
+3. Instance ban jaane par uska **Public IP** note karo.
+4. IP fixed rakhne ke liye: Instance → **Attached VNICs → IPv4 Addresses** mein ephemeral IP ko **Reserved Public IP** mein badal do. Isse instance dobara banana pade tab bhi IP wahi rahega.
 
-### 2. Railway pe project banao
+### 2. Firewall kholo (80 aur 443)
 
-1. https://railway.com pe login karo, phir **New Project → Deploy from GitHub repo** chuno aur apna repo select karo.
-2. Railway khud `npm run build` aur `npm start` chala dega.
-3. Service **Settings → Region** mein Singapore ya jo bhi region India ke sabse paas ho, wo chuno.
+Oracle mein do jagah firewall hai, dono kholne padenge.
 
-### 3. Variables daalo
+**a. VCN Security List:** Instance → Subnet → Default Security List → **Add Ingress Rules**: source `0.0.0.0/0`, TCP, destination port `80,443`.
 
-Service → **Variables** mein ye daalo:
+**b. VM ke andar iptables** (Oracle ki Ubuntu image baaki sab block karti hai):
+
+```bash
+sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 80 -j ACCEPT
+sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 443 -j ACCEPT
+sudo netfilter-persistent save
+```
+
+Port 3000 mat kholna.
+
+### 3. Domain (DuckDNS)
+
+https://www.duckdns.org pe login karo, ek subdomain banao (jaise `mytrade.duckdns.org`), aur usme VM ka Public IP daal do.
+
+### 4. Node 22 aur code
+
+```bash
+ssh ubuntu@<VM-IP>
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt install -y nodejs git
+git clone <aapka-repo-url> ~/singletrade
+cd ~/singletrade
+npm install
+npm run build
+```
+
+Repo private hai, isliye clone ke liye GitHub ka **deploy key** ya personal access token chahiye hoga.
+
+### 5. `.env` banao
+
+```bash
+cp .env.example .env
+nano .env
+chmod 600 .env
+```
 
 ```
 ANGEL_API_KEY=...
 ANGEL_CLIENT_ID=...
 ANGEL_PIN=...
 ANGEL_TOTP_SECRET=...
-HOST=0.0.0.0
-PORT=3000
+HOST=127.0.0.1
 DESK_PASSWORD=<lamba strong password>
 AUTO_START=true
 ```
 
-Keep-alive (optional): server khud har `KEEPALIVE_SECONDS` (default 300) pe apne public URL ka `/api/health` ping karta hai, taaki Railway service ko sleep na kare. Railway `RAILWAY_PUBLIC_DOMAIN` khud set karta hai, kuch daalna nahi padta. Custom domain ho to `KEEPALIVE_URL=https://...` daalo. `/api/health` bina password ke khulta hai aur sirf `{ ok, uptimeSeconds }` deta hai.
+`HOST=127.0.0.1` hi rakho. Bahar ka traffic Caddy sambhalega. `DESK_PASSWORD` zaroor daalo, kyunki Caddy ke through URL public hai.
 
-`DESK_PASSWORD` ke bina server start hi nahi hoga. Ye safety ke liye hai, kyunki URL public hota hai.
+### 6. systemd service
 
-### 4. `data/` ke liye Volume (zaroori)
+```bash
+sudo cp deploy/singletrade.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now singletrade
+curl http://127.0.0.1:3000/api/health      # {"ok":true,...}
+```
 
-Railway ka disk har deploy pe reset ho jaata hai. Journal aur open position ki state `data/` mein rehti hai, isliye:
+Logs: `journalctl -u singletrade -f`
 
-Service → **Settings → Volumes → Add Volume**, mount path: **`/app/data`**
+### 7. Caddy (HTTPS)
 
-### 5. URL banao
+```bash
+sudo apt install -y caddy
+echo 'mytrade.duckdns.org {
+    reverse_proxy 127.0.0.1:3000
+}' | sudo tee /etc/caddy/Caddyfile
+sudo systemctl reload caddy
+```
 
-Service → **Settings → Networking → Generate Domain** karo. Jo URL mile, use browser mein kholo, password daalo, aur dashboard aa jaayega.
+Caddy khud Let's Encrypt certificate le lega. Ab `https://mytrade.duckdns.org` kholo, password daalo, aur dashboard aa jaayega.
 
-### 6. LIVE ke liye: static IP (Pro plan)
+### 8. LIVE ke liye: static IP
 
-1. Railway ko Pro plan pe upgrade karo.
-2. Service → **Settings → Networking → Static Outbound IPs** enable karo, phir redeploy karo.
-3. Jo IP dikhe, use https://smartapi.angelone.in pe apni app ke **static IP** field mein daalo.
+VM ka Public IP https://smartapi.angelone.in pe apni app ke **static IP** field mein daalo. Railway jaisa koi extra plan nahi lena padta.
 
 ---
 
@@ -83,27 +130,42 @@ Service → **Settings → Networking → Generate Domain** karo. Jo URL mile, u
 
 Agar aap **Stop** dabao ya koi rule block kare, toh bot us din dobara arm nahi hoga.
 
+Bot IST khud UTC se calculate karta hai, isliye VM ka timezone badalne ki zaroorat nahi hai.
+
 ## Update
 
-GitHub pe push karo, Railway khud redeploy kar dega.
-**Market hours (09:15–15:30) mein push mat karo.** Redeploy hone par server restart hota hai.
+```bash
+cd ~/singletrade
+git pull
+npm install
+npm run build
+sudo systemctl restart singletrade
+```
+
+**Market hours (09:15–15:30) mein restart mat karo.**
 
 ## Backup
 
-Railway dashboard se Volume ka backup lo, ya hafte mein ek baar dashboard ke Journal tab se CSV download kar lo.
+`data/` VM ki disk pe rehta hai, deploy se reset nahi hota. Phir bhi hafte mein ek baar backup lo:
+
+```bash
+scp -r ubuntu@<VM-IP>:~/singletrade/data ./singletrade-backup
+```
+
+Ya dashboard ke Journal tab se CSV download kar lo. Oracle console mein **Boot Volume → Backups** bhi le sakte ho.
 
 ---
 
 ## FAQ
 
-**Vercel/Netlify pe dashboard alag se kyun nahi?**
-Railway URL pe dashboard pehle se milta hai. Alag frontend lagane ke liye code mein CORS aur login ka badlaav karna padega, aur usse kuch extra nahi milta.
+**Oracle mera free VM band kar dega?**
+Always Free account mein agar 7 din tak VM ka CPU, network aur memory use 20% se kam rahe, to Oracle use idle maan ke reclaim kar sakta hai. Ye bot halka hai, isliye aisa ho sakta hai. Bachne ke liye account ko **Pay As You Go** pe upgrade karo. Always Free limits ke andar raho to bill phir bhi $0 aata hai, aur PAYG instances reclaim nahi hote.
+
+**VM ka port 3000 seedha kyun nahi kholte?**
+Tab password bina HTTPS ke plain text mein jaayega. Caddy free HTTPS deta hai.
 
 **Vercel/Netlify pe bot kyun nahi chal sakta?**
 Wo serverless hain. Function thodi der chalta hai aur band ho jaata hai, disk reset ho jaati hai, aur static IP nahi milta. Bot ko 24x7 loop chahiye.
-
-**Render free tier?**
-15 minute idle rehne pe so jaata hai, isliye 24x7 bot ke liye kaam ka nahi.
 
 ---
 

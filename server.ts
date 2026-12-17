@@ -1312,7 +1312,7 @@ async function startServer() {
   }
 
   const app = express();
-  // Before auth so uptime pingers need no password. Exposes nothing sensitive.
+  // Before auth so uptime monitors need no password. Exposes nothing sensitive.
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, uptimeSeconds: Math.round(process.uptime()) });
   });
@@ -1735,19 +1735,6 @@ async function startServer() {
   app.listen(PORT, HOST, () => {
     console.log(`SingleTrade server listening on http://${HOST}:${PORT}`);
   });
-
-  // Keep-alive: ping our own public URL so the host sees traffic and never idles the service.
-  const domain = process.env.KEEPALIVE_URL?.trim() || process.env.RAILWAY_PUBLIC_DOMAIN?.trim();
-  if (domain) {
-    const url = `${domain.startsWith('http') ? domain : `https://${domain}`}/api/health`;
-    const seconds = Math.max(30, Number(process.env.KEEPALIVE_SECONDS) || 300);
-    setInterval(() => {
-      fetch(url, { signal: AbortSignal.timeout(10_000) }).catch((err) =>
-        console.error(`Keep-alive ping to ${url} failed:`, err.message)
-      );
-    }, seconds * 1000);
-    console.log(`Keep-alive: pinging ${url} every ${seconds}s`);
-  }
 }
 
 startServer().catch((err) => {
