@@ -22,9 +22,11 @@ npm run build    # Build production frontend bundle to dist/
 npm start        # Run production server (NODE_ENV=production tsx server.ts)
 npm run lint     # TypeScript type-check (tsc --noEmit)
 npm test         # Run unit tests (node --experimental-strip-types --test src/lib/*.test.ts)
+npm run test:e2e # Real server.ts against a fake Angel One broker (scripts/brokerSim.test.ts)
+npm run research # Backtest + walk-forward + robustness; writes research/validation_report.json
 ```
 
-Always run `npm run lint` and `npm test` after making changes.
+Always run `npm run lint` and `npm test` after making changes, and `npm run test:e2e` after touching `server.ts` or `smartApiClient.ts`.
 
 ---
 
@@ -35,7 +37,10 @@ Always run `npm run lint` and `npm test` after making changes.
 3. **One Trade Per Day**: Preserve `tradeAttemptedDate` persistence before order placement and `tradedToday` checks in `evaluateCircuitBreakers`.
 4. **Exchange SL Safety**: Never leave a LIVE position without an exchange `STOPLOSS_MARKET` order. Always check whether an existing SL order already filled (`complete`) before cancelling or placing a market exit, and handle SL rejection with an immediate market exit + journal entry.
 5. **Network Safety**: Never allow non-loopback `HOST` binding without `DESK_PASSWORD`.
-6. **Pure Domain Layer**: Keep `src/lib/botEngine.ts` and `src/lib/tradingRules.ts` free of Express, `fs`, and network I/O so they remain unit-testable with `node --test`.
+6. **Pure Domain Layer**: Keep `src/lib/botEngine.ts`, `src/lib/tradingRules.ts`, `src/lib/quantEngine.ts` and `src/lib/liveGates.ts` free of Express, `fs`, and network I/O so they remain unit-testable with `node --test`.
+7. **Broker Is the Source of Truth**: Every LIVE order carries an `ordertag` (entry tag is fixed per day). Before a LIVE entry, check the broker for stray positions and an existing entry tag. While a LIVE position is open, reconcile against `getPosition` each poll, and resize or cancel the stop rather than leave one that could open a reverse position.
+8. **LIVE Gates Fail Closed**: Never add an override to `evaluateLiveGates`. Changing `DRIFT_PARAMS` requires bumping `STRATEGY_VERSION` and re-running `npm run research`.
+9. **Kill Switch Persists**: `session.killSwitchReason` blocks every arm path (manual and `AUTO_START`) until a human releases it.
 
 ---
 

@@ -90,7 +90,7 @@ test('computePositionSizing enforces 3% max risk, charges buffer, and 5%/10% tar
   assert.equal(tooWide.isValid, false);
 });
 
-test('evaluateCircuitBreakers mirrors bot.py blocked(): tradedToday, 20 paper trades, 2 losing live days, -6% week, -10% month', () => {
+test('evaluateCircuitBreakers mirrors bot.py blocked(): tradedToday, 30 paper trades, 2 losing live days, -6% week, -10% month', () => {
   const sampleLiveLosses: JournalEntry[] = [
     {
       id: '1',
@@ -138,10 +138,20 @@ test('evaluateCircuitBreakers mirrors bot.py blocked(): tradedToday, 20 paper tr
   assert.equal(status.paperOnlyNextDay, true);
   assert.equal(status.weeklyHalt, true);
   assert.equal(status.tradedToday, true);
+
+  // One paper trade on a later day serves the cooldown; otherwise LIVE would be locked forever.
+  const lastLive = sampleLiveLosses[sampleLiveLosses.length - 1];
+  const afterPaperDay = evaluateCircuitBreakers(
+    [...sampleLiveLosses, { ...lastLive, date: '2026-12-16', mode: 'paper' }],
+    200000,
+    '2026-12-17'
+  );
+  assert.equal(afterPaperDay.consecutiveLiveLosingDays, 2);
+  assert.equal(afterPaperDay.paperOnlyNextDay, false);
   assert.equal(status.liveEligible, false);
 
-  // Paper trades < 20 keep liveEligible false
-  const twentyPaper: JournalEntry[] = Array.from({ length: 20 }, (_, i) => ({
+  // Paper trades below the minimum keep liveEligible false
+  const twentyPaper: JournalEntry[] = Array.from({ length: 30 }, (_, i) => ({
     id: `p-${i}`,
     date: `2026-11-${String((i % 28) + 1).padStart(2, '0')}`,
     mode: 'paper',
@@ -161,8 +171,9 @@ test('evaluateCircuitBreakers mirrors bot.py blocked(): tradedToday, 20 paper tr
     lesson: 'Good',
   }));
   const ready = evaluateCircuitBreakers(twentyPaper, 100000, '2026-12-15');
-  assert.equal(ready.paperTradeCount, 20);
+  assert.equal(ready.paperTradeCount, 30);
   assert.equal(ready.liveEligible, true);
+  assert.equal(evaluateCircuitBreakers(twentyPaper.slice(0, 29), 100000, '2026-12-15').liveEligible, false);
 });
 
 test('manageActivePositionStep books 50% at T1, supports BREAKEVEN_ONLY vs SWING_TRAIL, and exits at T2 or 15:10', () => {

@@ -1,19 +1,19 @@
 import { useState } from 'react';
-import { Check, Lock, ShieldCheck } from 'lucide-react';
+import { Check, Lock, ShieldCheck, X } from 'lucide-react';
 import { REQUIRED_PAPER_TRADES_FOR_LIVE } from '../lib/tradingRules';
 import type {
   CircuitBreakerStatus,
   DeskSessionState,
+  LiveGateReport,
   RunnerSlPolicy,
   SmartApiStatus,
-  StatisticalEdgeGate,
 } from '../lib/types';
 
 interface RulesSafetyViewProps {
   session: DeskSessionState;
   circuitBreakers: CircuitBreakerStatus;
   smartApiStatus: SmartApiStatus;
-  statisticalEdgeGate?: StatisticalEdgeGate;
+  liveGates?: LiveGateReport;
   onSwitchMode: (requestedMode: 'PAPER' | 'LIVE', confirmationText?: string) => Promise<void>;
   onUpdateSession: (patch: Partial<DeskSessionState>) => Promise<void>;
   busy: boolean;
@@ -86,7 +86,7 @@ export function RulesSafetyView({
   session,
   circuitBreakers,
   smartApiStatus,
-  statisticalEdgeGate,
+  liveGates,
   onSwitchMode,
   onUpdateSession,
   busy,
@@ -186,18 +186,32 @@ export function RulesSafetyView({
                 />
               </div>
               <p className="text-slate-500 pt-1">
-                Because Auto Mode places orders without a YES prompt, LIVE mode stays locked until 20 paper trades are logged in <span className="font-mono">trade_journal.csv</span> with positive net expectancy (PF ≥ 1.05).
+                Auto Mode places orders without a YES prompt, so LIVE stays locked until every gate below passes. They are re-checked each time the bot arms.
               </p>
-              {statisticalEdgeGate && (
-                <div
-                  className={`rounded-md border px-2.5 py-2 text-xs ${
-                    statisticalEdgeGate.readyForLive
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                      : 'border-amber-200 bg-amber-50 text-amber-800'
-                  }`}
-                >
-                  {statisticalEdgeGate.reason}
-                </div>
+              {liveGates && (
+                <>
+                  <ul className="divide-y divide-slate-100 border border-slate-200 rounded-md">
+                    {liveGates.checks.map((c) => (
+                      <li key={c.id} className="px-2.5 py-2 flex items-start gap-2">
+                        {c.passed ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-700 shrink-0 mt-0.5" aria-label="passed" />
+                        ) : (
+                          <X className="w-3.5 h-3.5 text-red-700 shrink-0 mt-0.5" aria-label="failed" />
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-slate-900">
+                            <span className="font-mono text-[10px] text-slate-400 mr-1">{c.group}</span>
+                            {c.label}
+                          </div>
+                          <div className="text-slate-500">{c.detail}</div>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="text-slate-500">
+                    First live trades size against {Math.round(liveGates.liveCapitalFraction * 100)}% of RMS capital (25% for 10 trades, 50% to 30, then full).
+                  </p>
+                </>
               )}
             </div>
 
@@ -264,7 +278,7 @@ export function RulesSafetyView({
                   disabled={
                     busy ||
                     !circuitBreakers.liveEligible ||
-                    (statisticalEdgeGate ? !statisticalEdgeGate.readyForLive : false) ||
+                    (liveGates ? !liveGates.allPassed : true) ||
                     !smartApiStatus.allConfigured ||
                     liveConfirm.trim().toUpperCase() !== 'GO LIVE'
                   }

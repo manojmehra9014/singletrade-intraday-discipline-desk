@@ -1,121 +1,96 @@
-# Deploy: Oracle Cloud VM pe 24x7
+# Deploy: free, 24x7, Oracle Cloud VM pe
 
-## Setup kaisa hoga
+Kharcha: **₹0**. Setup: ek VM banao, ek command chalao, `.env` bharo. Domain, HTTPS, firewall rules: kuch nahi chahiye.
 
 ```
-Oracle VM (Ubuntu, 24x7)
-  ├─ systemd  →  server.ts (bot loop + API + dashboard) on 127.0.0.1:3000
-  └─ Caddy    →  https://<aapka-naam>.duckdns.org  →  127.0.0.1:3000
+Oracle VM (Ubuntu, Always Free)
+  └─ systemd → server.ts (bot + dashboard) on 127.0.0.1:3000
+Aapka laptop
+  └─ SSH tunnel → http://localhost:3000
 ```
 
-- Bot VM pe hamesha chalta rahega. Crash ya reboot hone par systemd khud restart karega.
-- Dashboard dekhne ke liye apna HTTPS URL kholo, phone se bhi chalega. Browser password maangega (`DESK_PASSWORD`).
-- Port 3000 bahar kabhi nahi khulta. Bahar se sirf Caddy (80/443) dikhta hai, jo HTTPS deta hai, taaki password plain text mein na jaaye.
+- Bot VM pe 24x7 chalta hai. Crash ya reboot hone par systemd khud restart karta hai.
+- Dashboard internet pe khula nahi hai. Sirf aap SSH se dekh sakte ho, isliye password ya HTTPS ki zaroorat nahi.
 
-## Kharcha
+**Sirf Oracle hi kyun?** Bot ko teen cheezein chahiye: hamesha on rehna (5 second ka loop), disk jo reset na ho (`data/` mein open position aur journal), aur fixed IP (Angel One orders sirf registered static IP se leta hai). Render, Koyeb jaise free plans so jaate hain aur disk reset karte hain. Vercel/Netlify serverless hain. Oracle Always Free teeno free mein deta hai.
 
-| Kya | Kitna |
-|---|---|
-| VM (Always Free: Ampere A1 ARM) | $0 |
-| Public IP (static, LIVE ke liye zaroori) | $0 |
-| Domain (DuckDNS subdomain) | $0 |
-
-Angel One sirf registered **static IP** se aaye orders leta hai. Oracle VM ka public IP fixed rehta hai, isliye PAPER aur LIVE dono yahin chalenge.
+Signup pe Oracle card maangta hai (sirf verification ke liye, Always Free mein charge nahi hota). Visa/Mastercard debit card chalega, RuPay nahi. **Card nahi hai?** PAPER ke liye VM ki zaroorat nahi: [Mac pe chalao](#card-nahi-hai-mac-pe-chalao-paper).
 
 ---
 
-## Steps
+## 1. VM banao (10 min)
 
-### 1. VM banao
-
-1. https://cloud.oracle.com pe account banao. **Home region** Mumbai ya Hyderabad chuno. Always Free resources sirf home region mein milte hain, aur ye baad mein badla nahi ja sakta.
+1. https://cloud.oracle.com pe account banao. **Home region: Mumbai ya Hyderabad.** Ye baad mein badal nahi sakta, aur free VM sirf home region mein milta hai.
 2. **Compute → Instances → Create instance**:
    - Image: **Ubuntu 24.04**
-   - Shape: **VM.Standard.A1.Flex**, 1 OCPU / 6 GB RAM kaafi hai. (`E2.1.Micro` mein sirf 1 GB RAM hai, `npm run build` ke time memory khatam ho sakti hai.)
-   - SSH key add karo.
-3. Instance ban jaane par uska **Public IP** note karo.
-4. IP fixed rakhne ke liye: Instance → **Attached VNICs → IPv4 Addresses** mein ephemeral IP ko **Reserved Public IP** mein badal do. Isse instance dobara banana pade tab bhi IP wahi rahega.
+   - Shape: **VM.Standard.A1.Flex** (1 OCPU, 6 GB). Agar "Out of capacity" aaye to **VM.Standard.E2.1.Micro** le lo, wo bhi free hai. Setup script 1 GB RAM wale VM ke liye swap khud bana deta hai.
+   - SSH keys: **Save private key** dabao aur file sambhal ke rakho.
+3. Instance ban jaane par **Public IP** note karo.
+4. IP fixed karo (LIVE ke liye zaroori): Instance → **Attached VNICs** → VNIC → **IPv4 Addresses** → ephemeral IP ko **Reserved Public IP** mein badlo. Ye bhi free hai.
 
-### 2. Firewall kholo (80 aur 443)
+## 2. Ek command (5 min)
 
-Oracle mein do jagah firewall hai, dono kholne padenge.
-
-**a. VCN Security List:** Instance → Subnet → Default Security List → **Add Ingress Rules**: source `0.0.0.0/0`, TCP, destination port `80,443`.
-
-**b. VM ke andar iptables** (Oracle ki Ubuntu image baaki sab block karti hai):
+Laptop ke terminal se (Windows pe PowerShell mein bhi yahi chalega):
 
 ```bash
-sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 80 -j ACCEPT
-sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 443 -j ACCEPT
-sudo netfilter-persistent save
+chmod 400 ~/Downloads/ssh-key-*.key        # Windows pe ye line chhod do
+ssh -i ~/Downloads/ssh-key-*.key ubuntu@<VM-IP>
 ```
 
-Port 3000 mat kholna.
-
-### 3. Domain (DuckDNS)
-
-https://www.duckdns.org pe login karo, ek subdomain banao (jaise `mytrade.duckdns.org`), aur usme VM ka Public IP daal do.
-
-### 4. Node 22 aur code
+VM ke andar:
 
 ```bash
-ssh ubuntu@<VM-IP>
-curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
-sudo apt install -y nodejs git
-git clone <aapka-repo-url> ~/singletrade
-cd ~/singletrade
-npm install
-npm run build
+git clone https://github.com/manojmehra9014/singletrade-intraday-discipline-desk.git ~/singletrade
+bash ~/singletrade/deploy/setup.sh
 ```
 
-Repo private hai, isliye clone ke liye GitHub ka **deploy key** ya personal access token chahiye hoga.
+Script Node 22 install karta hai, app build karta hai, `.env` banata hai aur bot ko systemd service bana ke start kar deta hai. Dobara chalana safe hai.
 
-### 5. `.env` banao
+## 3. `.env` bharo
 
 ```bash
-cp .env.example .env
-nano .env
-chmod 600 .env
+nano ~/singletrade/.env
 ```
+
+Sirf ye bharna hai, baaki default pe chhod do:
 
 ```
 ANGEL_API_KEY=...
 ANGEL_CLIENT_ID=...
 ANGEL_PIN=...
 ANGEL_TOTP_SECRET=...
-HOST=127.0.0.1
-DESK_PASSWORD=<lamba strong password>
 AUTO_START=true
 ```
 
-`HOST=127.0.0.1` hi rakho. Bahar ka traffic Caddy sambhalega. `DESK_PASSWORD` zaroor daalo, kyunki Caddy ke through URL public hai.
-
-### 6. systemd service
+Save karo (`Ctrl+O`, `Enter`, `Ctrl+X`), phir:
 
 ```bash
-sudo cp deploy/singletrade.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now singletrade
-curl http://127.0.0.1:3000/api/health      # {"ok":true,...}
+sudo systemctl restart singletrade
 ```
 
-Logs: `journalctl -u singletrade -f`
+`HOST=127.0.0.1` mat badlo.
 
-### 7. Caddy (HTTPS)
+## 4. Dashboard kholo
+
+Laptop pe ek terminal mein ye chalate raho:
 
 ```bash
-sudo apt install -y caddy
-echo 'mytrade.duckdns.org {
-    reverse_proxy 127.0.0.1:3000
-}' | sudo tee /etc/caddy/Caddyfile
-sudo systemctl reload caddy
+ssh -i ~/Downloads/ssh-key-*.key -N -L 3000:127.0.0.1:3000 ubuntu@<VM-IP>
 ```
 
-Caddy khud Let's Encrypt certificate le lega. Ab `https://mytrade.duckdns.org` kholo, password daalo, aur dashboard aa jaayega.
+Ab browser mein **http://localhost:3000** kholo. Terminal band karoge to dashboard band hoga, bot nahi. Bot VM pe chalta rehta hai.
 
-### 8. LIVE ke liye: static IP
+**Phone se dekhna hai? (optional, free)** VM pe [Tailscale](https://tailscale.com) lagao:
 
-VM ka Public IP https://smartapi.angelone.in pe apni app ke **static IP** field mein daalo. Railway jaisa koi extra plan nahi lena padta.
+```bash
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up            # jo link aaye, use kholke login karo
+sudo tailscale serve --bg 3000
+```
+
+Phone pe Tailscale app install karo, usi account se login karo, aur jo `https://...ts.net` URL dikhe wo kholo. Ye sirf aapke devices pe khulta hai. Extra safety ke liye `.env` mein `DESK_PASSWORD` bhi daal sakte ho.
+
+Logs dekhne ke liye: `journalctl -u singletrade -f`
 
 ---
 
@@ -135,11 +110,7 @@ Bot IST khud UTC se calculate karta hai, isliye VM ka timezone badalne ki zaroor
 ## Update
 
 ```bash
-cd ~/singletrade
-git pull
-npm install
-npm run build
-sudo systemctl restart singletrade
+cd ~/singletrade && git pull && bash deploy/setup.sh
 ```
 
 **Market hours (09:15–15:30) mein restart mat karo.**
@@ -149,7 +120,7 @@ sudo systemctl restart singletrade
 `data/` VM ki disk pe rehta hai, deploy se reset nahi hota. Phir bhi hafte mein ek baar backup lo:
 
 ```bash
-scp -r ubuntu@<VM-IP>:~/singletrade/data ./singletrade-backup
+scp -i ~/Downloads/ssh-key-*.key -r ubuntu@<VM-IP>:~/singletrade/data ./singletrade-backup
 ```
 
 Ya dashboard ke Journal tab se CSV download kar lo. Oracle console mein **Boot Volume → Backups** bhi le sakte ho.
@@ -159,17 +130,75 @@ Ya dashboard ke Journal tab se CSV download kar lo. Oracle console mein **Boot V
 ## FAQ
 
 **Oracle mera free VM band kar dega?**
-Always Free account mein agar 7 din tak VM ka CPU, network aur memory use 20% se kam rahe, to Oracle use idle maan ke reclaim kar sakta hai. Ye bot halka hai, isliye aisa ho sakta hai. Bachne ke liye account ko **Pay As You Go** pe upgrade karo. Always Free limits ke andar raho to bill phir bhi $0 aata hai, aur PAYG instances reclaim nahi hote.
+Always Free account mein agar 7 din tak VM ka CPU, network aur memory use 20% se kam rahe, to Oracle use idle maan ke reclaim kar sakta hai. Ye bot halka hai, isliye aisa ho sakta hai. Bachne ke liye account ko **Pay As You Go** pe upgrade karo. Always Free limits ke andar raho to bill phir bhi $0 aata hai, aur PAYG instances reclaim nahi hote. Bas PAYG pe koi aisa resource mat banana jispe "Always Free" ka tag na ho.
 
-**VM ka port 3000 seedha kyun nahi kholte?**
-Tab password bina HTTPS ke plain text mein jaayega. Caddy free HTTPS deta hai.
+**VM ka port 3000 internet pe kyun nahi kholte?**
+Dashboard se LIVE orders lag sakte hain. SSH tunnel ya Tailscale se sirf aap pahunch sakte ho, aur koi port ya password sambhalna nahi padta.
 
 **Vercel/Netlify pe bot kyun nahi chal sakta?**
 Wo serverless hain. Function thodi der chalta hai aur band ho jaata hai, disk reset ho jaati hai, aur static IP nahi milta. Bot ko 24x7 loop chahiye.
 
 ---
 
+## Card nahi hai? Mac pe chalao (PAPER)
+
+PAPER mode koi real order nahi bhejta, isliye static IP ki zaroorat nahi (Angel One sirf orders pe IP check karta hai). Jab tak 30 paper trades poore nahi hote, aapka Mac kaafi hai.
+
+**Ek baar setup:**
+
+1. Node 22 install karo: https://nodejs.org se LTS installer, ya `brew install node@22`.
+2. Terminal mein:
+
+   ```bash
+   git clone https://github.com/manojmehra9014/singletrade-intraday-discipline-desk.git ~/singletrade
+   cd ~/singletrade
+   npm install
+   cp .env.example .env
+   open -e .env
+   ```
+
+3. `.env` mein ye bharo:
+
+   ```
+   ANGEL_API_KEY=...
+   ANGEL_CLIENT_ID=...
+   ANGEL_PIN=...
+   ANGEL_TOTP_SECRET=...
+   AUTO_START=true
+   PAPER_CAPITAL=200000
+   ```
+
+   Keys free hain: smartapi.angelone.in pe app banao (API key), Client ID aur PIN aapka Angel One login hai, TOTP secret SmartAPI pe TOTP enable karne par milta hai (QR ke neeche wala text). `PAPER_CAPITAL` ki wajah se Angel account mein ₹0 ho tab bhi PAPER chalega.
+
+4. Build: `npm run build`
+
+**Roz (Mon–Fri), 09:15 se pehle:**
+
+```bash
+cd ~/singletrade && caffeinate -i npm start
+```
+
+Browser mein **http://localhost:3000** kholo. Bot 09:15 pe khud arm hota hai, din mein ek trade karta hai, 15:10 tak square-off. 15:30 ke baad Terminal mein `Ctrl+C` se band kar do.
+
+- `caffeinate -i` Mac ko sone nahi deta. **Lid khula rakho** aur charger lagao: lid band karne pe Mac phir bhi so jaata hai.
+- Kisi din Mac band raha to bot bas us din trade nahi karega. PAPER mein isse kuch nuksaan nahi.
+- Position open ho aur bot band ho jaye: usi din dobara start karo to bot position wahin se sambhal leta hai. Agle din start kiya to wo last LTP pe band hokar journal ho jaati hai.
+- `data/` folder mein journal aur state hai. Use delete mat karo.
+- Update: `git pull && npm install && npm run build`, market hours ke baad.
+
+**LIVE ke liye** fixed IP wala server chahiye (Oracle VM, ya koi VPS jo UPI leta ho; `deploy/setup.sh` kisi bhi Ubuntu server pe chalta hai). Ghar ka IP aksar badalta rehta hai, isliye Mac LIVE ke liye theek nahi, jab tak ISP se static IP na liya ho.
+
+---
+
 ## LIVE se pehle
 
-1. **Order types:** Angel One ke 1 April 2026 wale notice ke hisaab se algo mein MARKET/IOC orders allowed nahi ho sakte. Bot exit ke liye MARKET aur SL ke liye STOPLOSS_MARKET use karta hai. **Pehle Angel One se confirm karo**, warna exits fail ho sakte hain.
-2. **Pehle PAPER chalao:** LIVE unlock hone ke liye journal mein 20 paper trades chahiye. Kuch hafte dekho ki roz sab apne aap theek chal raha hai.
+LIVE tab tak lock rehta hai jab tak **Rules & Safety** page pe har gate hara (✓) na ho. Ye gates har baar bot arm hone pe dobara check hote hain. Poori list aur reason `AUDIT.md` mein hai.
+
+1. **Order types:** Angel One ke 1 April 2026 wale notice ke hisaab se algo mein MARKET/IOC orders allowed nahi ho sakte. Bot exit ke liye MARKET aur SL ke liye STOPLOSS_MARKET use karta hai. **Pehle Angel One se confirm karo**, warna exits fail ho sakte hain. Confirm hone ke baad hi `.env` mein `ANGEL_ORDER_TYPES_CONFIRMED=true` likho.
+2. **Static IP:** VM ka Reserved Public IP https://smartapi.angelone.in pe apni app ke static IP field mein register karo aur `.env` mein `ANGEL_PUBLIC_IP=<IP>` likho.
+3. **Research:** VM pe `npm run research` chalao. Ye `research/validation_report.json` banata hai, jise gates padhte hain. Report 45 din se purani ho ya strategy code badla ho to dobara chalao. **Abhi ki strategy (breadth-drift-v1) 2 research gates fail karti hai** (t-stat 1.58, aur entry window 15 min khiskane pe edge khatam). Matlab: abhi LIVE mat jao, PAPER chalne do.
+4. **Pehle PAPER chalao:** journal mein kam se kam 30 paper trades, net profit, PF ≥ 1.2 aur max drawdown ≤ 10% chahiye.
+5. **Alerts:** `ALERT_WEBHOOK_URL` set karo (Telegram/Slack/Discord), taaki trade, error ya kill switch ki khabar phone pe aaye.
+6. **Drill:** LIVE se pehle PAPER position pe ek baar **Kill Switch** dabao: position band honi chahiye, aur release karne tak bot arm nahi hona chahiye.
+
+LIVE ke pehle 10 trades RMS capital ke 25% pe size hote hain, phir 30 trades tak 50%, uske baad poora.

@@ -19,7 +19,8 @@ export const MIN_REWARD_RISK = 1.7;
 export const ENTRY_START_IST_MIN = 9 * 60 + 30; // 09:30 AM IST (570)
 export const ENTRY_END_IST_MIN = 13 * 60 + 30; // 01:30 PM IST (810)
 export const SQUARE_OFF_IST_MIN = 15 * 60 + 10; // 03:10 PM IST (910)
-export const REQUIRED_PAPER_TRADES_FOR_LIVE = 20;
+// 20 trades cannot tell a 55% edge from a coin flip; 30 is the floor, the live gates add the rest.
+export const REQUIRED_PAPER_TRADES_FOR_LIVE = 30;
 
 export function roundToTick(price: number, tick = 0.05): number {
   return Number((Math.round(price / tick) * tick).toFixed(2));
@@ -214,7 +215,7 @@ export function computePositionSizing(input: PositionSizingInput): PositionSizin
 /**
  * Mirrors bot.py blocked(rows, capital, live) exactly:
  * - Already traded today -> blocked
- * - Live mode requires >= 20 paper trades
+ * - Live mode requires >= REQUIRED_PAPER_TRADES_FOR_LIVE paper trades
  * - Weekly (-6% of capital), Monthly (-10% of capital), and 2 consecutive losing days evaluated on LIVE trades
  */
 export function evaluateCircuitBreakers(
@@ -255,7 +256,11 @@ export function evaluateCircuitBreakers(
   const weeklyLivePnlPct = (weeklyLivePnlRs / safeCap) * 100;
   const monthlyLivePnlPct = (monthlyLivePnlRs / safeCap) * 100;
 
-  const paperOnlyNextDay = consecutiveLiveLosingDays >= 2;
+  // Served by one paper day: paper trades add no live rows, so without this the
+  // streak could never reset and LIVE would stay locked for good.
+  const lastLiveDate = liveEntries[liveEntries.length - 1]?.date ?? '';
+  const paperDayServed = sorted.some((e) => e.mode === 'paper' && e.date > lastLiveDate);
+  const paperOnlyNextDay = consecutiveLiveLosingDays >= 2 && !paperDayServed;
   const weeklyHalt = capital > 0 && weeklyLivePnlRs <= -0.06 * capital;
   const monthlyHalt = capital > 0 && monthlyLivePnlRs <= -0.10 * capital;
 
@@ -294,6 +299,31 @@ export function evaluateCircuitBreakers(
     tradedToday,
     activeAlerts,
   };
+}
+
+/**
+ * Compares what the desk believes is open with the broker's net positions.
+ * `heldQty` is the broker's signed qty for the desk's own symbol. `seen` is false
+ * when the broker listed no row for it at all: that is "unknown", not "flat"
+ * (closed intraday positions stay listed with netqty 0), so never act on it.
+ * `strays` are other open positions the desk knows nothing about.
+ */
+export function reconcileBrokerPositions(
+  expected: { token: string } | null,
+  broker: Array<{ symboltoken: string; tradingsymbol: string; netqty: number }>
+): { heldQty: number; seen: boolean; strays: string[] } {
+  let heldQty = 0;
+  let seen = false;
+  const strays: string[] = [];
+  for (const p of broker) {
+    if (expected && p.symboltoken === expected.token) {
+      seen = true;
+      heldQty += p.netqty;
+    } else if (p.netqty) {
+      strays.push(`${p.tradingsymbol} ${p.netqty > 0 ? '+' : ''}${p.netqty}`);
+    }
+  }
+  return { heldQty, seen, strays };
 }
 
 export function manageActivePositionStep(params: {

@@ -11,7 +11,9 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "test": "node --experimental-strip-types --test src/lib/*.test.ts",
-    "research": "node --experimental-strip-types scripts/quantResearch.ts"
+    "research": "node --experimental-strip-types scripts/quantResearch.ts",
+    "research:angel": "node --experimental-strip-types scripts/quantResearch.ts --angel",
+    "test:e2e": "node --experimental-strip-types --test scripts/brokerSim.test.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",

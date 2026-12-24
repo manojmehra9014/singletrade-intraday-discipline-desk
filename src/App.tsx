@@ -7,10 +7,10 @@ import type {
   CircuitBreakerStatus,
   DeskSessionState,
   JournalEntry,
+  LiveGateReport,
   MarketBreadthSnapshot,
   PerformanceMetrics,
   SmartApiStatus,
-  StatisticalEdgeGate,
   WatchlistCandidate,
 } from './lib/types';
 
@@ -23,7 +23,7 @@ interface ApiStatePayload {
   circuitBreakers: CircuitBreakerStatus;
   smartApiStatus: SmartApiStatus;
   performanceMetrics?: PerformanceMetrics;
-  statisticalEdgeGate?: StatisticalEdgeGate;
+  liveGates?: LiveGateReport;
   marketBreadth?: MarketBreadthSnapshot;
 }
 
@@ -162,6 +162,32 @@ export default function App() {
     }
   }, []);
 
+  const handleKillSwitch = useCallback(async (engage: boolean) => {
+    if (
+      engage &&
+      !window.confirm('Kill switch: stop the bot, exit any open position at market, and block trading until released?')
+    ) {
+      return;
+    }
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch('/api/kill', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ engage }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Kill switch failed');
+      setData((prev) => (prev ? { ...prev, ...json } : json));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Kill switch failed');
+      void loadState();
+    } finally {
+      setBusy(false);
+    }
+  }, [loadState]);
+
   const handleSwitchMode = useCallback(
     async (requestedMode: 'PAPER' | 'LIVE', confirmationText?: string) => {
       setBusy(true);
@@ -271,6 +297,7 @@ export default function App() {
             onStopAutoBot={handleStopAutoBot}
             onScanOnce={handleScanOnce}
             onManualExit={handleManualExit}
+            onKillSwitch={handleKillSwitch}
             busy={busy}
             errorMsg={errorMsg}
             clearError={() => setErrorMsg(null)}
@@ -288,7 +315,7 @@ export default function App() {
             session={data.session}
             circuitBreakers={data.circuitBreakers}
             smartApiStatus={data.smartApiStatus}
-            statisticalEdgeGate={data.statisticalEdgeGate}
+            liveGates={data.liveGates}
             onSwitchMode={handleSwitchMode}
             onUpdateSession={handleUpdateSession}
             busy={busy}

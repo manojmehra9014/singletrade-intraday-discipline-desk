@@ -1,13 +1,24 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { BUILTIN_WATCHLIST } from '../src/lib/botEngine.ts';
+import { evaluateLiveGates } from '../src/lib/liveGates.ts';
+import { STRATEGY_VERSION } from '../src/lib/quantEngine.ts';
+import { getTodayIstDateString } from '../src/lib/tradingRules.ts';
+import type { ValidationArtifact } from '../src/lib/types.ts';
 import {
+  angelCandlesToResearchBars,
   buildHistoricalDaysFromRawMap,
+  historyChunks,
   runWalkForwardOnDataset,
   runWalkForwardValidation,
+  type ResearchBar,
 } from '../src/lib/quantBacktest.ts';
+import { resolveWatchlistTokens } from '../src/lib/scripMaster.ts';
+import { fetchSmartApiFiveMinCandles, loginSmartApi } from '../src/lib/smartApiClient.ts';
 
 const RESEARCH_CACHE = path.resolve(process.cwd(), 'research', 'nse_5m_60d.json');
+// Read by the LIVE gates (src/lib/liveGates.ts). Only real-data runs are written.
+const VALIDATION_REPORT = path.resolve(process.cwd(), 'research', 'validation_report.json');
 
 async function fetchHistoricalNseDataset(): Promise<
   Record<
@@ -98,12 +109,73 @@ async function fetchHistoricalNseDataset(): Promise<
   return out;
 }
 
+/**
+ * Pulls `days` of 5-min history per watchlist symbol from Angel One getCandleData
+ * (100-day windows), beyond Yahoo's 60-day limit. Needs the ANGEL_* keys in .env.
+ * Fails on any symbol rather than writing a partial dataset (it would skew breadth).
+ */
+async function fetchAngelHistoricalDataset(days: number, before: string | null): Promise<Record<string, ResearchBar[]>> {
+  await import('dotenv/config');
+  const { jwtToken } = await loginSmartApi();
+  const { tokens, missing } = await resolveWatchlistTokens(BUILTIN_WATCHLIST);
+  if (missing.length > 0) throw new Error(`No Scrip Master token for: ${missing.join(', ')}`);
+
+  // --before: stop the day before, so data the strategy was tuned on stays out.
+  const day = 86_400_000;
+  const to = before
+    ? new Date(Date.parse(`${before}T00:00:00Z`) - day).toISOString().slice(0, 10)
+    : getTodayIstDateString();
+  const from = new Date(Date.parse(`${to}T00:00:00Z`) - (days - 1) * day).toISOString().slice(0, 10);
+  console.log(`Fetching Angel 5-min history ${from} → ${to}.`);
+  const chunks = historyChunks(from, to);
+  const out: Record<string, ResearchBar[]> = {};
+  for (const [sym, token] of Object.entries(tokens)) {
+    const raw: Awaited<ReturnType<typeof fetchSmartApiFiveMinCandles>> = [];
+    for (const [chunkFrom, chunkTo] of chunks) {
+      try {
+        raw.push(
+          ...(await fetchSmartApiFiveMinCandles(jwtToken, {
+            exchange: 'NSE',
+            symboltoken: token,
+            fromdate: `${chunkFrom} 09:15`,
+            todate: `${chunkTo} 15:30`,
+          }))
+        );
+      } catch (err) {
+        throw new Error(`${sym} ${chunkFrom}→${chunkTo}: ${err instanceof Error ? err.message : err}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 400)); // getCandleData rate limit
+    }
+    out[sym] = angelCandlesToResearchBars(raw);
+    const sessions = new Set(out[sym].map((b) => b.date)).size;
+    console.log(`${sym}: ${out[sym].length} bars, ${sessions} sessions`);
+  }
+
+  fs.mkdirSync(path.dirname(RESEARCH_CACHE), { recursive: true });
+  fs.writeFileSync(RESEARCH_CACHE, JSON.stringify(out));
+  return out;
+}
+
 async function main() {
-  const forceFetch = process.argv.includes('--fetch');
+  // Last one wins, so `npm run research:angel -- --angel=200` overrides the script's bare --angel.
+  const angelDaysArg = [...process.argv].reverse().find((a) => a.startsWith('--angel'));
+  const angelDays = angelDaysArg ? Number(angelDaysArg.split('=')[1] ?? 365) : 0;
+  if (angelDaysArg && !(Number.isInteger(angelDays) && angelDays > 0)) {
+    throw new Error(`--angel=DAYS needs a whole number of days, got "${angelDaysArg}".`);
+  }
+  const before = process.argv.find((a) => a.startsWith('--before='))?.split('=')[1] ?? null;
+  if (before !== null && (!/^\d{4}-\d{2}-\d{2}$/.test(before) || Number.isNaN(Date.parse(before)))) {
+    throw new Error(`--before needs a date like 2026-09-18, got "${before}".`);
+  }
+  if (before !== null && !angelDaysArg) throw new Error('--before only works with --angel.');
+  const forceFetch = process.argv.includes('--fetch') || angelDays > 0;
   let report;
+  let dateRange: [string, string] | null = null;
 
   if (forceFetch || fs.existsSync(RESEARCH_CACHE)) {
-    const rawMap = forceFetch
+    const rawMap = angelDays > 0
+      ? await fetchAngelHistoricalDataset(angelDays, before)
+      : forceFetch
       ? await fetchHistoricalNseDataset()
       : JSON.parse(fs.readFileSync(RESEARCH_CACHE, 'utf-8'));
     const days = buildHistoricalDaysFromRawMap(rawMap);
@@ -111,6 +183,7 @@ async function main() {
       `Loaded ${days.length} real NSE trading sessions (${days[0]?.date} to ${days[days.length - 1]?.date}).`
     );
     report = runWalkForwardOnDataset(days, 200_000, 'HISTORICAL_NSE');
+    dateRange = [days[0].date, days[days.length - 1].date];
   } else {
     console.log('No research/nse_5m_60d.json cache found; running synthetic stress suite. Pass --fetch to pull live 60d NSE data.');
     report = runWalkForwardValidation(200_000);
@@ -191,6 +264,11 @@ async function main() {
     console.log('\n[Monte Carlo Bootstrap (2,000 runs)]', report.monteCarlo);
   }
 
+  if (report.robustness) {
+    console.log('\n[Robustness: each tuned parameter nudged one step]');
+    console.table(report.robustness);
+  }
+
   console.log(
     '\nOOS Expectancy Edge:',
     `+₹${report.oosExpectancyEdgeRs}/trade`,
@@ -199,6 +277,26 @@ async function main() {
     '| Validation Passed:',
     report.passedValidation
   );
+
+  if (!dateRange) return; // synthetic data never feeds the live gates
+  const artifact: ValidationArtifact = {
+    generatedAt: new Date().toISOString(),
+    strategyVersion: STRATEGY_VERSION,
+    firstDate: dateRange[0],
+    lastDate: dateRange[1],
+    report,
+  };
+  fs.writeFileSync(VALIDATION_REPORT, JSON.stringify(artifact, null, 2));
+  const research = evaluateLiveGates({
+    journal: [],
+    capital: 200_000,
+    today: getTodayIstDateString(),
+    research: artifact,
+    orderTypesConfirmed: true,
+    publicIpConfigured: true,
+  }).checks.filter((c) => c.group === 'RESEARCH');
+  console.log(`\n[LIVE research gates for ${STRATEGY_VERSION}] -> ${path.relative(process.cwd(), VALIDATION_REPORT)}`);
+  for (const c of research) console.log(`${c.passed ? 'PASS' : 'FAIL'}  ${c.label} — ${c.detail}`);
 }
 
 main().catch((err) => {

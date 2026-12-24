@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 
-const SMARTAPI_BASE = 'https://apiconnect.angelone.in';
+// Overridable only so the broker simulator test can stand in for Angel One.
+const SMARTAPI_BASE = process.env.SMARTAPI_BASE_URL?.trim() || 'https://apiconnect.angelone.in';
 
 export interface SmartApiSessionTokens {
   jwtToken: string;
@@ -74,7 +75,8 @@ function buildSmartApiHeaders(apiKey: string, jwtToken?: string): Record<string,
     'X-UserType': 'USER',
     'X-SourceID': 'WEB',
     'X-ClientLocalIP': '127.0.0.1',
-    'X-ClientPublicIP': '127.0.0.1',
+    // Angel One ties API orders to the static IP registered for the account (SEBI retail-algo rules).
+    'X-ClientPublicIP': process.env.ANGEL_PUBLIC_IP?.trim() || '127.0.0.1',
     'X-MACAddress': '00:00:00:00:00:00',
     'X-PrivateKey': apiKey,
   };
@@ -223,28 +225,42 @@ export async function placeSmartApiOrder(
     quantity: number;
     price?: number;
     triggerprice?: number;
+    ordertag?: string;
   }
 ): Promise<string> {
-  const data = await smartApiFetch<{ orderid?: string }>(
-    '/rest/secure/angelbroking/order/v1/placeOrder',
-    {
-      method: 'POST',
-      jwtToken,
-      body: {
-        variety: params.ordertype.startsWith('STOPLOSS') ? 'STOPLOSS' : 'NORMAL',
-        tradingsymbol: params.tradingsymbol,
-        symboltoken: params.symboltoken,
-        exchange: params.exchange,
-        transactiontype: params.transactiontype,
-        ordertype: params.ordertype,
-        producttype: 'INTRADAY',
-        duration: 'DAY',
-        price: String(params.price ?? 0),
-        triggerprice: String(params.triggerprice ?? 0),
-        quantity: String(params.quantity),
-      },
-    }
-  );
+  let data: { orderid?: string };
+  try {
+    data = await smartApiFetch<{ orderid?: string }>(
+      '/rest/secure/angelbroking/order/v1/placeOrder',
+      {
+        method: 'POST',
+        jwtToken,
+        body: {
+          variety: params.ordertype.startsWith('STOPLOSS') ? 'STOPLOSS' : 'NORMAL',
+          tradingsymbol: params.tradingsymbol,
+          symboltoken: params.symboltoken,
+          exchange: params.exchange,
+          transactiontype: params.transactiontype,
+          ordertype: params.ordertype,
+          producttype: 'INTRADAY',
+          duration: 'DAY',
+          price: String(params.price ?? 0),
+          triggerprice: String(params.triggerprice ?? 0),
+          quantity: String(params.quantity),
+          ...(params.ordertag ? { ordertag: params.ordertag } : {}),
+        },
+      }
+    );
+  } catch (err) {
+    // A timeout or dropped connection does not mean the order was not placed.
+    // Look it up by its tag before reporting failure, so the caller never
+    // re-sends it (duplicate) or forgets a live order (orphan).
+    if (!params.ordertag) throw err;
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    const found = findLiveOrderByTag(await fetchSmartApiOrderBook(jwtToken).catch(() => []), params.ordertag);
+    if (!found) throw err;
+    return found.orderid;
+  }
 
   if (!data?.orderid) {
     throw new Error('SmartAPI did not return an orderid.');
@@ -259,6 +275,44 @@ export interface SmartApiOrderBookRow {
   filledshares?: string | number;
   tradingsymbol?: string;
   variety?: string;
+  ordertag?: string;
+}
+
+/** The order carrying this tag unless the exchange rejected or cancelled it. */
+export function findLiveOrderByTag(
+  rows: SmartApiOrderBookRow[],
+  tag: string
+): SmartApiOrderBookRow | null {
+  const row = rows.find((o) => o.ordertag === tag);
+  if (!row) return null;
+  return ['rejected', 'cancelled'].includes(String(row.orderstatus || '').toLowerCase()) ? null : row;
+}
+
+export interface SmartApiNetPosition {
+  tradingsymbol: string;
+  symboltoken: string;
+  producttype: string;
+  netqty: number; // signed: negative = short
+}
+
+export async function fetchSmartApiNetPositions(jwtToken: string): Promise<SmartApiNetPosition[]> {
+  const data = await smartApiFetch<Array<Record<string, unknown>> | null>(
+    '/rest/secure/angelbroking/order/v1/getPosition',
+    { method: 'GET', jwtToken }
+  );
+  return (Array.isArray(data) ? data : []).map((p) => {
+    // Reconciliation acts on these two fields; a silent 0 here could cancel a live stop.
+    const netqty = Number(p.netqty);
+    if (p.symboltoken === undefined || !Number.isFinite(netqty)) {
+      throw new Error(`Unexpected getPosition row shape: ${JSON.stringify(p).slice(0, 200)}`);
+    }
+    return {
+      tradingsymbol: String(p.tradingsymbol ?? ''),
+      symboltoken: String(p.symboltoken),
+      producttype: String(p.producttype ?? ''),
+      netqty,
+    };
+  });
 }
 
 export async function fetchSmartApiOrderBook(
@@ -277,13 +331,6 @@ export async function getSmartApiOrder(
 ): Promise<SmartApiOrderBookRow | null> {
   const rows = await fetchSmartApiOrderBook(jwtToken);
   return rows.find((o) => o.orderid === orderId) ?? null;
-}
-
-export async function getSmartApiOrderStatus(
-  jwtToken: string,
-  orderId: string
-): Promise<string | null> {
-  return (await getSmartApiOrder(jwtToken, orderId))?.orderstatus ?? null;
 }
 
 export async function getSmartApiFillPrice(

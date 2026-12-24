@@ -149,7 +149,7 @@ export function JournalView({
           </div>
           <div className="text-xs text-slate-500 mt-1">
             {circuitBreakers.paperTradeCount >= REQUIRED_PAPER_TRADES_FOR_LIVE
-              ? 'Minimum 20 paper trades met'
+              ? `Minimum ${REQUIRED_PAPER_TRADES_FOR_LIVE} paper trades met`
               : `${REQUIRED_PAPER_TRADES_FOR_LIVE - circuitBreakers.paperTradeCount} more paper trades required`}
           </div>
         </div>

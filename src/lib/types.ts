@@ -38,6 +38,15 @@ export type MarketRegime =
 
 export type StrategyId = 'ORB_BREAKOUT' | 'VWAP_PULLBACK' | 'BREADTH_TREND_DRIFT';
 
+export interface DriftParams {
+  windowStartMin: number; // IST minutes from midnight
+  windowEndMin: number;
+  minEfficiency: number; // Kaufman ER floor
+  maxRvol: number; // skip exhaustion volume above this
+  slAtr: number; // structural stop distance in 5-min ATRs
+  breadthPct: number; // share of watchlist that must agree on direction
+}
+
 export interface MarketBreadthSnapshot {
   bullCount: number;
   bearCount: number;
@@ -254,6 +263,24 @@ export interface DeskSessionState {
   lastClosedTradeId: string | null;
   tradeAttemptedDate?: string | null; // IST date an entry was attempted; blocks re-arming that day
   autoArmedDate?: string | null; // IST date AUTO_START last armed (or found armed) the bot
+  killSwitchReason?: string | null; // set = no arming (manual or AUTO_START) until released
+  // A LIVE entry order sent but not yet settled (filled → position + SL, or flat).
+  // Persisted before placement, so a crash or broker error never orphans a fill without a stop.
+  pendingEntry?: PendingLiveEntry | null;
+}
+
+export interface PendingLiveEntry {
+  date: string;
+  tag: string;
+  orderId: string | null; // null until the broker returns it; the tag finds it either way
+  symbol: string;
+  token: string;
+  side: TradeDirection;
+  qty: number;
+  sl: number;
+  limitPrice: number;
+  capital: number;
+  reason: string;
 }
 
 export interface PerformanceMetrics {
@@ -273,6 +300,7 @@ export interface PerformanceMetrics {
   maxDrawdownPct: number;
   sharpeRatio: number;
   sortinoRatio: number;
+  currentDrawdownPct: number; // peak-to-now, what risk throttling should react to
 }
 
 export interface BacktestMetrics extends PerformanceMetrics {
@@ -293,16 +321,6 @@ export interface MonteCarloReport {
   profitProbabilityPct: number;
   weeklyBreachProbPct: number;
   tStat: number;
-}
-
-export interface StatisticalEdgeGate {
-  readyForLive: boolean;
-  paperTrades: number;
-  requiredPaperTrades: number;
-  paperNetPnlRs: number;
-  paperProfitFactor: number;
-  paperExpectancyRs: number;
-  reason: string;
 }
 
 export interface RegimeBreakdownRow {
@@ -336,4 +354,36 @@ export interface WalkForwardReport {
   monteCarlo?: MonteCarloReport;
   regimeBreakdown?: RegimeBreakdownRow[];
   costSensitivity?: CostSensitivityRow[];
+  robustness?: RobustnessRow[];
+}
+
+/** One neighbouring parameter set: an edge that vanishes here was curve-fit. */
+export interface RobustnessRow {
+  label: string;
+  trades: number;
+  profitFactor: number;
+  netPnlRs: number;
+}
+
+/** What `npm run research` writes and the live gates read. */
+export interface ValidationArtifact {
+  generatedAt: string; // ISO
+  strategyVersion: string;
+  firstDate: string;
+  lastDate: string;
+  report: WalkForwardReport;
+}
+
+export interface LiveGateCheck {
+  id: string;
+  group: 'RESEARCH' | 'PAPER' | 'OPERATIONS' | 'RISK';
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface LiveGateReport {
+  allPassed: boolean;
+  checks: LiveGateCheck[];
+  liveCapitalFraction: number; // share of RMS capital the next live trade may size against
 }

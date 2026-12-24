@@ -8,15 +8,31 @@ import {
 import type {
   BotSignalSnapshot,
   CandleBar,
+  DriftParams,
   JournalEntry,
   MarketBreadthSnapshot,
   MarketRegime,
   PerformanceMetrics,
   RegimeSnapshot,
-  StatisticalEdgeGate,
   StrategyId,
   TradeDirection,
 } from './types.ts';
+
+/**
+ * Tuned parameters of the live BREADTH_TREND_DRIFT strategy. They were chosen on
+ * the same 60 days used to backtest them, so they are in-sample by construction:
+ * research/validation_report.json and the live gates hold them to account.
+ * Change any value -> bump STRATEGY_VERSION -> re-run `npm run research`.
+ */
+export const STRATEGY_VERSION = 'breadth-drift-v1';
+export const DRIFT_PARAMS: DriftParams = {
+  windowStartMin: 10 * 60,
+  windowEndMin: 10 * 60 + 30,
+  minEfficiency: 0.25,
+  maxRvol: 1.6,
+  slAtr: 4.0,
+  breadthPct: 0.6,
+};
 
 type MinimalBar = Pick<CandleBar, 'open' | 'high' | 'low' | 'close' | 'volume'>;
 
@@ -78,7 +94,8 @@ export function computeIntradayBaselineVolume(candles: MinimalBar[]): number {
  * a directional bias; otherwise classifies the session as NEUTRAL (mixed/chop).
  */
 export function computeMarketBreadth(
-  watchlistBars: Array<MinimalBar[]>
+  watchlistBars: Array<MinimalBar[]>,
+  breadthPct = DRIFT_PARAMS.breadthPct
 ): MarketBreadthSnapshot {
   let bullCount = 0;
   let bearCount = 0;
@@ -103,8 +120,8 @@ export function computeMarketBreadth(
 
   let bias: MarketBreadthSnapshot['bias'] = 'NEUTRAL';
   if (totalSymbols >= 3) {
-    if (bullRatio >= 0.6) bias = 'BULLISH';
-    else if (bearRatio >= 0.6) bias = 'BEARISH';
+    if (bullRatio >= breadthPct) bias = 'BULLISH';
+    else if (bearRatio >= breadthPct) bias = 'BEARISH';
   }
 
   return {
@@ -170,6 +187,10 @@ export function detectMarketRegime(candles: MinimalBar[]): RegimeSnapshot {
   };
 }
 
+function formatMin(m: number): string {
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+}
+
 function computeCandleBodyRatio(bar: MinimalBar): number {
   const range = bar.high - bar.low;
   if (range <= 0) return 0;
@@ -230,7 +251,8 @@ function scoreSignalCandidate(params: {
 export function detectQuantSignal(
   candles: MinimalBar[],
   istMinutes?: number,
-  breadth?: MarketBreadthSnapshot
+  breadth?: MarketBreadthSnapshot,
+  params: DriftParams = DRIFT_PARAMS
 ): BotSignalSnapshot {
   const regimeInfo = detectMarketRegime(candles);
 
@@ -321,7 +343,8 @@ export function detectQuantSignal(
     }
 
     const inDriftWindow =
-      istMinutes === undefined || (istMinutes >= 10 * 60 && istMinutes <= 10 * 60 + 30);
+      istMinutes === undefined ||
+      (istMinutes >= params.windowStartMin && istMinutes <= params.windowEndMin);
 
     if (!inDriftWindow) {
       return {
@@ -335,12 +358,12 @@ export function detectQuantSignal(
         emaAligned: breadth.bias === 'BULLISH' ? ema9 > ema21 : ema9 < ema21,
         strategy: null,
         score: 0,
-        reason: 'Outside 10:00–10:30 IST institutional breadth-drift entry window.',
+        reason: `Outside ${formatMin(params.windowStartMin)}–${formatMin(params.windowEndMin)} IST breadth-drift entry window.`,
       };
     }
 
-    const smoothTrend = regimeInfo.efficiencyRatio >= 0.25;
-    const nonExhaustionVol = rvol > 0 && rvol <= 1.6;
+    const smoothTrend = regimeInfo.efficiencyRatio >= params.minEfficiency;
+    const nonExhaustionVol = rvol > 0 && rvol <= params.maxRvol;
 
     const buyDrift =
       breadth.bias === 'BULLISH' &&
@@ -365,7 +388,7 @@ export function detectQuantSignal(
     if (buyDrift || sellDrift) {
       const direction: TradeDirection = buyDrift ? 'BUY' : 'SELL';
       const suggestedSl = botTick(
-        direction === 'BUY' ? last.close - 4.0 * atr : last.close + 4.0 * atr
+        direction === 'BUY' ? last.close - params.slAtr * atr : last.close + params.slAtr * atr
       );
       const retAtr = Math.abs(last.close - candles[0].open) / atr;
       const score = scoreSignalCandidate({
@@ -405,9 +428,9 @@ export function detectQuantSignal(
       strategy: null,
       score: 0,
       reason: !smoothTrend
-        ? `Low path efficiency (ER ${regimeInfo.efficiencyRatio.toFixed(2)} < 0.25).`
+        ? `Low path efficiency (ER ${regimeInfo.efficiencyRatio.toFixed(2)} < ${params.minEfficiency}).`
         : !nonExhaustionVol
-          ? `Exhaustion volume spike (RVOL ${rvol.toFixed(2)}x > 1.60x): skipped.`
+          ? `Exhaustion volume spike (RVOL ${rvol.toFixed(2)}x > ${params.maxRvol}x): skipped.`
           : `Awaiting ${breadth.bias} OR + VWAP + EMA9/21 alignment (0.3%–2.0% drift).`,
     };
   }
@@ -674,54 +697,6 @@ export function passesCostEfficiencyGate(params: {
 }
 
 /**
- * Statistical edge gate before deploying LIVE capital:
- * Requires >= 20 paper trades AND proven positive paper expectancy (Net > 0, PF >= 1.05).
- */
-export function evaluateStatisticalEdgeGate(
-  entries: JournalEntry[],
-  startingCapital = 200_000,
-  requiredPaperTrades = 20
-): StatisticalEdgeGate {
-  const paperEntries = entries.filter((e) => e.mode === 'paper');
-  const perf = computePerformanceMetrics(paperEntries, startingCapital);
-  const paperTrades = paperEntries.length;
-
-  if (paperTrades < requiredPaperTrades) {
-    return {
-      readyForLive: false,
-      paperTrades,
-      requiredPaperTrades,
-      paperNetPnlRs: perf.netPnlRs,
-      paperProfitFactor: perf.profitFactor,
-      paperExpectancyRs: perf.expectancyRs,
-      reason: `Need ${requiredPaperTrades} paper trades before LIVE (${paperTrades}/${requiredPaperTrades} completed).`,
-    };
-  }
-
-  if (perf.netPnlRs <= 0 || perf.profitFactor < 1.05) {
-    return {
-      readyForLive: false,
-      paperTrades,
-      requiredPaperTrades,
-      paperNetPnlRs: perf.netPnlRs,
-      paperProfitFactor: perf.profitFactor,
-      paperExpectancyRs: perf.expectancyRs,
-      reason: `Paper edge unproven (Net ₹${perf.netPnlRs.toFixed(0)}, PF ${perf.profitFactor.toFixed(2)} < 1.05): LIVE blocked until positive expectancy is demonstrated.`,
-    };
-  }
-
-  return {
-    readyForLive: true,
-    paperTrades,
-    requiredPaperTrades,
-    paperNetPnlRs: perf.netPnlRs,
-    paperProfitFactor: perf.profitFactor,
-    paperExpectancyRs: perf.expectancyRs,
-    reason: `Paper statistical gate passed (${paperTrades} trades, PF ${perf.profitFactor.toFixed(2)}, Expectancy ₹${perf.expectancyRs.toFixed(0)}/trade).`,
-  };
-}
-
-/**
  * Computes institutional performance & risk-adjusted return metrics from
  * closed journal entries.
  */
@@ -748,6 +723,7 @@ export function computePerformanceMetrics(
       maxDrawdownPct: 0,
       sharpeRatio: 0,
       sortinoRatio: 0,
+      currentDrawdownPct: 0,
     };
   }
 
@@ -823,5 +799,6 @@ export function computePerformanceMetrics(
     maxDrawdownPct: Number(maxDrawdownPct.toFixed(2)),
     sharpeRatio: Number(sharpeRatio.toFixed(2)),
     sortinoRatio: Number(sortinoRatio.toFixed(2)),
+    currentDrawdownPct: Number((peak > 0 ? ((peak - equity) / peak) * 100 : 0).toFixed(2)),
   };
 }

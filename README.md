@@ -4,7 +4,7 @@ A desk for one intraday trade a day on NSE equities through Angel One SmartAPI.
 It scans a watchlist for an opening-range breakout, sizes the trade to risk at most
 3% of capital, places the entry with an exchange stop-loss, books half at +5% and the
 rest at +10%, and squares off by 3:10 PM IST. Weekly and monthly loss limits apply,
-and LIVE mode unlocks only after 20 paper trades.
+and LIVE mode unlocks only when every live gate passes (backtest significance and robustness, 30 profitable paper trades, broker attestations; see AUDIT.md).
 
 ## Run locally
 
@@ -44,5 +44,10 @@ Everything is stored in `data/` (gitignored):
 
 - `npm test`: unit tests for sizing, signals, circuit breakers and the journal CSV.
 - `npm run lint`: TypeScript type check.
+- `npm run research`: backtest on the cached 5-min data in `research/`, writes the report the LIVE gates read.
+  `npm run research:angel` first replaces that cache with a year of 5-min candles from Angel One
+  (needs the `ANGEL_*` keys in `.env`; `-- --angel=DAYS` for another length).
+  The current parameters were tuned on 2026-09-18 → 2026-12-16. For a fair test use only data
+  the strategy has not seen: `npm run research:angel -- --before=2026-09-18`.
 
 Known review findings and their status are in [REVIEW.md](REVIEW.md).
